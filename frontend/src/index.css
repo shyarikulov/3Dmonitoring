@@ -1,0 +1,192 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Glassy design system (MASTER PROMPT "Premium Glassy Dashboard").
+ * Colours are "r g b" triplets so Tailwind opacity modifiers keep working.
+ * panel / panel2 / border also carry a base alpha (--*-a): every existing
+ * bg-panel, bg-panel2 and border-line in the app becomes translucent glass
+ * without touching the pages. Opacity modifiers multiply with it
+ * (bg-panel/85 = 0.85 × base alpha).
+ */
+:root {
+  --bg: 236 240 247;
+  --bg2: 226 232 242;
+  --panel: 255 255 255;
+  --panel-a: 0.62;
+  --panel2: 15 23 42;
+  --panel2-a: 0.05;
+  --border: 15 23 42;
+  --border-a: 0.1;
+  --text: 15 23 42;
+  --muted: 84 96 118;
+  --accent: 92 108 235;
+  --accent2: 14 165 233;
+  --ok: 16 163 116;
+  --warn: 217 119 6;
+  --bad: 225 29 72;
+  /* solid surface for popovers, modals and toasts that sit above other content */
+  --solid: 250 251 254;
+  --glow-1: 92 108 235;
+  --glow-2: 14 165 233;
+  --shadow: 15 23 42;
+  color-scheme: light;
+}
+.dark {
+  --bg: 11 14 20; /* #0B0E14 */
+  --bg2: 17 23 34; /* #111722 */
+  --panel: 255 255 255;
+  --panel-a: 0.055; /* rgba(255,255,255,0.055) */
+  --panel2: 255 255 255;
+  --panel2-a: 0.07;
+  --border: 255 255 255;
+  --border-a: 0.12; /* rgba(255,255,255,0.12) */
+  --text: 236 240 247;
+  --muted: 150 161 182;
+  --accent: 139 156 255; /* #8B9CFF */
+  --accent2: 100 216 255; /* #64D8FF */
+  --ok: 66 214 160; /* #42D6A0 */
+  --warn: 255 180 84; /* #FFB454 */
+  --bad: 255 93 98; /* #FF5D62 */
+  --solid: 19 25 37;
+  --glow-1: 139 156 255;
+  --glow-2: 100 216 255;
+  --shadow: 0 0 0;
+  color-scheme: dark;
+}
+
+html, body, #root { height: 100%; }
+body {
+  /* soft light sources behind the glass; static, so blur is cheap */
+  background:
+    radial-gradient(1100px 760px at 6% -12%, rgb(var(--glow-1) / 0.2), transparent 62%),
+    radial-gradient(900px 700px at 104% 112%, rgb(var(--glow-2) / 0.14), transparent 60%),
+    radial-gradient(700px 520px at 62% 38%, rgb(var(--ok) / 0.05), transparent 70%),
+    linear-gradient(180deg, rgb(var(--bg)) 0%, rgb(var(--bg2)) 100%);
+  /* no background-attachment: fixed — body never scrolls (main does), and a fixed
+     background is a separate compositor layer that showed tile artefacts after WebGL pages */
+  color: rgb(var(--text));
+  @apply font-sans text-[13px] antialiased;
+}
+::selection { background: rgb(var(--accent) / 0.35); }
+* { scrollbar-width: thin; scrollbar-color: rgb(var(--border) / 0.18) transparent; }
+select option { background: rgb(var(--solid)); color: rgb(var(--text)); }
+
+@layer components {
+  /*
+   * translucent card: the main surface of the system. No backdrop-filter here on
+   * purpose: cards sit on the static gradient, so blur adds nothing visible, while
+   * on tall cards (long tables) it costs a full-size GPU layer and rendered banding
+   * artefacts in testing. Blur is kept for .glass-strong, which floats over content.
+   */
+  .glass-card {
+    background: linear-gradient(180deg, rgb(var(--panel) / calc(var(--panel-a) * 1.35)), rgb(var(--panel) / var(--panel-a)));
+    border: 1px solid rgb(var(--border) / var(--border-a));
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.06),
+      0 10px 30px -12px rgb(var(--shadow) / 0.45);
+  }
+  /* near-opaque glass for things layered over content (popovers, modals, drawers) */
+  .glass-strong {
+    background: rgb(var(--solid) / 0.86);
+    border: 1px solid rgb(var(--border) / var(--border-a));
+    box-shadow: 0 24px 60px -20px rgb(var(--shadow) / 0.6);
+    -webkit-backdrop-filter: blur(24px) saturate(150%);
+    backdrop-filter: blur(24px) saturate(150%);
+  }
+  /* kept for existing callers (Login, Drawer, Building overlay) */
+  .glass { @apply glass-strong; }
+  .input {
+    @apply w-full rounded-lg border border-line bg-panel2 px-2.5 py-1.5 text-fg outline-none transition-colors
+      placeholder:text-muted focus:border-accent/70 focus:ring-2 focus:ring-accent/25 disabled:opacity-60;
+  }
+  .label { @apply mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted; }
+  .th { @apply px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-muted; }
+  .td { @apply px-3 py-2 align-middle; }
+  .kbd { @apply rounded-md border border-line bg-panel2 px-1.5 py-0.5 font-mono text-[11px]; }
+  /* pill used in header and segmented controls */
+  .pill { @apply inline-flex h-8 items-center gap-1.5 rounded-full border border-line bg-panel px-3 text-[12px]; }
+}
+
+/* ---------- organisation logo (components/BrandLogo.tsx) ---------- */
+.brand-logo {
+  position: relative;
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+}
+/* image and shine layer share the exact same box, so the streak follows the logo shape */
+.brand-logo img,
+.brand-shine::after {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+}
+.brand-logo img {
+  object-fit: contain;
+  z-index: 1;
+}
+.brand-frame img,
+.brand-frame.brand-shine::after {
+  left: 14%;
+  top: 14%;
+  width: 72%;
+  height: 72%;
+}
+.brand-frame {
+  border-radius: 28%;
+  background:
+    radial-gradient(120% 120% at 20% 0%, rgb(var(--accent) / 0.35), transparent 60%),
+    radial-gradient(120% 120% at 100% 100%, rgb(var(--accent2) / 0.22), transparent 55%),
+    rgb(var(--panel) / calc(var(--panel-a) * 2.2));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.18),
+    inset 0 0 0 1px rgb(var(--border) / calc(var(--border-a) * 1.4)),
+    0 8px 24px -10px rgb(var(--accent) / 0.55);
+  overflow: hidden;
+}
+/* shine: a light streak sweeps over the logo, masked by the logo's own shape */
+.brand-shine::after {
+  content: '';
+  z-index: 2;
+  pointer-events: none;
+  background: linear-gradient(115deg, transparent 35%, rgb(255 255 255 / 0.95) 50%, transparent 65%);
+  background-size: 260% 100%;
+  background-repeat: no-repeat;
+  -webkit-mask: var(--logo) center / contain no-repeat;
+  mask: var(--logo) center / contain no-repeat;
+  mix-blend-mode: plus-lighter;
+  animation: brand-shine 3.8s ease-in-out infinite;
+}
+/* the glass frame gets its own faint sweep too */
+.brand-frame.brand-shine::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: linear-gradient(115deg, transparent 40%, rgb(255 255 255 / 0.16) 50%, transparent 60%);
+  background-size: 260% 100%;
+  background-repeat: no-repeat;
+  animation: brand-shine 3.8s ease-in-out infinite;
+}
+@keyframes brand-shine {
+  0%, 55% { background-position: 160% 0; }
+  100% { background-position: -60% 0; }
+}
+.brand-glow img { animation: brand-glow 2.8s ease-in-out infinite alternate; }
+@keyframes brand-glow {
+  from { filter: drop-shadow(0 0 2px rgb(var(--accent) / 0.45)) drop-shadow(0 0 6px rgb(var(--accent2) / 0.2)); }
+  to { filter: drop-shadow(0 0 6px rgb(var(--accent) / 0.8)) drop-shadow(0 0 16px rgb(var(--accent2) / 0.45)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .brand-shine::after, .brand-frame.brand-shine::before, .brand-glow img { animation: none; }
+}
+
+/* users who ask the OS for less transparency get solid surfaces */
+@media (prefers-reduced-transparency: reduce) {
+  .glass-card, .glass-strong { background: rgb(var(--solid)); -webkit-backdrop-filter: none; backdrop-filter: none; }
+}

@@ -1,0 +1,13 @@
+.tmp/
+backups/
+e2e/test-results/
+e2e/node_modules/
+e2e/playwright-report/
+.env
+node_modules/
+dist/
+*.log
+.claude/settings.local.json
+data/
+.cache/
+release/

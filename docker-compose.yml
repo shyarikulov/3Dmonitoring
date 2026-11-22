@@ -1,0 +1,235 @@
+name: infra3d
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: *logging
+  restart: unless-stopped
+
+x-backend-env: &backend-env
+  DATABASE_URL: postgres://infra3d:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/infra3d?sslmode=disable
+  REDIS_ADDR: redis:6379
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?set in .env}
+  SECRET_KEY: ${SECRET_KEY:?set in .env}
+  TZ: ${TZ:-Asia/Tashkent}
+
+services:
+  postgres:
+    image: timescale/timescaledb:2.17.2-pg16
+    environment:
+      POSTGRES_USER: infra3d
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: infra3d
+      TIMESCALEDB_TELEMETRY: "off"
+    command: ["postgres", "-c", "shared_preload_libraries=timescaledb", "-c", "max_connections=150",
+              "-c", "shared_buffers=256MB", "-c", "timescaledb.telemetry_level=off", "-c", "log_min_duration_statement=1000"]
+    volumes: [./data/postgres:/var/lib/postgresql/data]
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U infra3d -d infra3d"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    deploy: { resources: { limits: { cpus: "2", memory: 1g } } }
+    logging: *logging
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--appendonly", "yes", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
+    volumes: [./data/redis:/data]
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    deploy: { resources: { limits: { cpus: "1", memory: 256m } } }
+    logging: *logging
+    restart: unless-stopped
+
+  api:
+    <<: *hardening
+    build: { context: ./backend, target: runtime }
+    image: infra3d/backend:1.0.0
+    command: ["api"]
+    environment:
+      <<: *backend-env
+      ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:?set in .env}
+      COOKIE_SECURE: "true"
+    volumes: [./data/models:/data/models]
+    tmpfs: [/tmp]
+    networks: [app, data]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "/app/infra3d", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy: { resources: { limits: { cpus: "2", memory: 512m } } }
+
+  worker:
+    <<: *hardening
+    image: infra3d/backend:1.0.0
+    command: ["worker"]
+    environment:
+      <<: *backend-env
+      MONITOR_WORKERS: ${MONITOR_WORKERS:-128}
+      TRAP_COMMUNITY: ${TRAP_COMMUNITY:-}
+      # optional dead-man heartbeat (e.g. Zabbix/Uptime Kuma HTTP push URL); empty = off
+      HEARTBEAT_URL: ${HEARTBEAT_URL:-}
+      HEARTBEAT_MINUTES: ${HEARTBEAT_MINUTES:-5}
+      # demo mode (Boshqaruv → Demo rejim): the worker seeds/removes data and polls the simulator
+      SIM_COMMUNITY: ${SIM_COMMUNITY:-}
+      SIM_MODE: ${SIM_MODE:-factory}
+      SIM_COUNT: ${SIM_COUNT:-3000}
+    sysctls:
+      net.ipv4.ping_group_range: "0 2147483647"   # unprivileged ICMP, no NET_RAW needed
+    ports:
+      - "${TRAP_PORT:-1162}:1162/udp"
+      - "${SYSLOG_PORT:-1514}:1514/udp"
+    networks: [data, monitor]
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      # healthy only while the scheduler and notifier loops keep reporting (not just "process exists")
+      test: ["CMD", "/app/infra3d", "healthcheck", "worker"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    deploy: { resources: { limits: { cpus: "2", memory: 768m } } }
+
+  web:
+    <<: *hardening
+    build: { context: ./frontend }
+    image: infra3d/web:1.0.0
+    cap_add: [CHOWN, SETUID, SETGID, NET_BIND_SERVICE]
+    ports:
+      - "${HTTPS_PORT:-9443}:8443"
+      - "${HTTP_PORT:-9080}:8080"
+    environment:
+      PUBLIC_HTTPS_PORT: ${HTTPS_PORT:-9443}
+      PUBLIC_TLS_SAN: ${TLS_SAN:-}   # extra names for the self-signed certificate
+      NGINX_ENVSUBST_FILTER: "^PUBLIC_"
+    volumes: [./data/certs:/etc/nginx/certs]
+    tmpfs: [/var/cache/nginx, /var/run, /tmp, /etc/nginx/conf.d]
+    networks: [app, edge]
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    deploy: { resources: { limits: { cpus: "1", memory: 128m } } }
+
+  # ---------- demo simulator + test-only services ----------
+  # demo simulator (Boshqaruv → Demo rejim): virtual devices, Uptime Kuma and PBX on the internal
+  # monitoring network only, no published ports. Measured ~70 MB RAM, ~1% CPU.
+  snmpsim:
+    <<: *hardening
+    image: infra3d/backend:1.0.0
+    command: ["snmpsim", "--count", "${SIM_COUNT:-3000}"]
+    environment:
+      SIM_COMMUNITY: ${SIM_COMMUNITY:?set in .env}
+      SIM_MODE: ${SIM_MODE:-factory}
+    networks: [monitor]
+    deploy: { resources: { limits: { cpus: "1", memory: 256m } } }
+
+  seed-sim:
+    profiles: [tools]
+    image: infra3d/backend:1.0.0
+    command: ["seed-sim", "--count", "${SIM_COUNT:-3000}"]
+    environment:
+      <<: *backend-env
+      SIM_COMMUNITY: ${SIM_COMMUNITY}
+      SIM_MODE: ${SIM_MODE:-factory}
+    networks: [data, monitor]
+    read_only: true
+    cap_drop: [ALL]
+
+  # local SMTP sink for e-mail notification tests (never relays mail anywhere)
+  mailpit:
+    <<: *hardening
+    profiles: [lab]
+    image: axllent/mailpit:v1.27
+    networks: [monitor]
+    tmpfs: [/data, /tmp]
+    deploy: { resources: { limits: { cpus: "0.5", memory: 128m } } }
+
+  # ---------- developer tools (profile: tools) — never on the host ----------
+  go-dev:
+    profiles: [tools]
+    image: golang:1.26-alpine
+    working_dir: /src
+    environment: { CGO_ENABLED: "0", GOFLAGS: "-buildvcs=false" }
+    volumes: [./backend:/src, ./.cache/gomod:/go/pkg/mod, ./.cache/gocache:/root/.cache/go-build]
+
+  web-dev:
+    profiles: [tools]
+    image: node:22-alpine
+    working_dir: /app
+    volumes: [./frontend:/app, ./.cache/node_modules:/app/node_modules]
+
+  smoke:
+    profiles: [tools]
+    image: node:22-alpine
+    working_dir: /e2e
+    command: ["node", "api-smoke.mjs"]
+    environment:
+      BASE_URL: https://web:8443
+      NODE_TLS_REJECT_UNAUTHORIZED: "0"   # self-signed test certificate
+      ADMIN_USER: ${E2E_ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${E2E_ADMIN_INITIAL:-${ADMIN_INITIAL_PASSWORD}}
+      NEW_ADMIN_PASSWORD: ${E2E_PASSWORD:-}
+      REAL_IP: ${E2E_REAL_IP:-}
+      DEAD_IP: ${E2E_DEAD_IP:-}
+      DISCOVERY_CIDR: ${E2E_DISCOVERY_CIDR:-}
+      SYSLOG_HOST: host.docker.internal
+      SYSLOG_PORT: ${SYSLOG_PORT:-1514}
+      SIM_COMMUNITY: ${SIM_COMMUNITY:-}   # lab PBX simulator password is derived from it
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: [./e2e:/e2e:ro]
+    networks: [edge, monitor]   # monitor: reach the mailpit sink
+
+  e2e:
+    profiles: [tools]
+    image: mcr.microsoft.com/playwright:v1.49.1-noble
+    working_dir: /e2e
+    ipc: host
+    command: ["sh", "-c", "npm install --no-audit --no-fund --silent && npx playwright test"]
+    environment:
+      BASE_URL: https://web:8443
+      E2E_USER: ${E2E_ADMIN_USER:-admin}
+      E2E_PASSWORD: ${E2E_PASSWORD:-}
+    volumes: [./e2e:/e2e, ./.cache/e2e_modules:/e2e/node_modules]
+    networks: [edge]
+
+  backup:
+    profiles: [tools]
+    image: timescale/timescaledb:2.17.2-pg16
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [./backups:/backups, ./scripts:/scripts:ro]
+    networks: [data]
+    entrypoint: ["sh", "/scripts/backup.sh"]
+
+networks:
+  data: { internal: true }   # postgres/redis unreachable from outside
+  app: { internal: true }    # nginx -> api only
+  edge: {}                   # published HTTPS
+  monitor: {}                # worker -> monitored network
+
+# All persistent data lives inside the project folder (bind mounts):
+#   ./data/{postgres,redis,models,certs}  - system data (back it up)
+#   ./.cache/{gomod,gocache,node_modules,e2e_modules} - rebuildable tool caches
